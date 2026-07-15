@@ -1,0 +1,184 @@
+# Gowrox Finance public-repository boundary
+#
+# This checkout contains private financial records, imported mailbox data,
+# generated reports, local databases, and machine-specific working files.
+# Ignore everything by default, then allow only application/tooling source and
+# the small set of manifests needed to reproduce the code.
+
+*
+!.gitignore
+
+############################
+# Public source code
+############################
+
+# Python backend, importers, analysis engine, and local tools
+!backend/
+!backend/**/
+!backend/**/*.py
+!daimon_engine/
+!daimon_engine/**/
+!daimon_engine/**/*.py
+!tools/
+!tools/**/
+!tools/**/*.py
+!**/*.sh
+
+# Frontend source and text-based web assets
+!frontend/
+!frontend/**/
+!frontend/**/*.js
+!frontend/**/*.jsx
+!frontend/**/*.ts
+!frontend/**/*.tsx
+!frontend/**/*.css
+!frontend/**/*.html
+!frontend/**/*.svg
+
+# Reproducibility and build manifests
+!backend/requirements.txt
+!daimon_engine/requirements.txt
+!tools/requirements.txt
+!frontend/package.json
+!frontend/package-lock.json
+!frontend/pnpm-lock.yaml
+!frontend/yarn.lock
+!frontend/vite.config.js
+!frontend/eslint.config.js
+
+############################
+# Local environments and generated application output
+############################
+
+backend/.venv/
+backend/.server/
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
+**/__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+*.so
+*.dylib
+*.dll
+*.class
+*.map
+*.tsbuildinfo
+
+############################
+# Private financial and mailbox data
+############################
+
+# Live database, backups, SQLite sidecars, and any future local databases
+**/*.db
+**/*.db-*
+**/*.sqlite
+**/*.sqlite-*
+**/*.sqlite3
+
+# Bank exports, ledger files, reconciliation results, and other tabular data
+**/*.csv
+**/*.tsv
+**/*.xlsx
+**/*.xls
+
+# Mailbox exports and generated email/order feeds
+**/*.mbox
+**/*.eml
+**/*.jsonl
+daimon_engine/mailboxes/
+daimon_engine/exports/
+daimon_engine/temp/
+
+# Explicit project data/report locations, including nonstandard extensions
+backend/data/
+backend/imports/apple/normalized/
+backend/imports/apple/reports/
+backend/imports/reports/
+backend/imports/wellsfargo-originals/
+csv/
+reports/
+
+############################
+# Private notes, documentation, and local agent context
+############################
+
+# The future public repository is source-only; keep internal notes and reports
+# out even when they do not contain an obviously sensitive filename.
+**/*.md
+**/*.txt
+AGENTS.md
+**/AGENTS.md
+.codex/
+.agents/
+
+############################
+# Secrets and machine-local configuration
+############################
+
+.env
+.env.*
+*.local
+*.secret
+*.secrets
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+**/secrets/
+**/credentials/
+
+############################
+# Logs, caches, editor state, and operating-system noise
+############################
+
+**/*.log
+logs/
+*.log.*
+.coverage
+coverage/
+htmlcov/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.tox/
+.nox/
+.cache/
+.DS_Store
+**/.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+############################
+# Non-source binary/media artifacts
+############################
+
+**/*.png
+**/*.jpg
+**/*.jpeg
+**/*.gif
+**/*.webp
+**/*.pdf
+**/*.zip
+**/*.tar
+**/*.gz
+
+############################
+# Public source/manifests that override the broad source-only rules above
+############################
+
+!**/requirements.txt
+!frontend/src/assets/build_pwa_icons.py
+!tools/gowrox-dev
+!tools/gowrox-frontend-server
+!tools/gowrox-backend-server
+!tools/gowrox-servers
+!tools/txn-reconcile
+!tools/apple-reconcile
+!tools/tidy-ledger

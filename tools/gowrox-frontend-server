@@ -1,0 +1,199 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+FRONTEND_DIR="$ROOT_DIR/frontend"
+SERVER_DIR="$FRONTEND_DIR/.server"
+PID_FILE="$SERVER_DIR/gowrox-frontend.pid"
+LOG_FILE="$SERVER_DIR/gowrox-frontend.log"
+
+HOST="${GOWROX_FRONTEND_HOST:-0.0.0.0}"
+PORT="${GOWROX_FRONTEND_PORT:-7713}"
+LAN_HOST="${GOWROX_LAN_HOST:-quantumzephyr.local}"
+API_BASE_URL="${VITE_API_BASE_URL:-same-origin /api proxy}"
+
+usage() {
+  cat <<EOF
+Usage: tools/gowrox-frontend-server <start|stop|restart|status|logs>
+
+Environment:
+  GOWROX_FRONTEND_HOST  Host to bind, default: 0.0.0.0 (LAN-accessible)
+  GOWROX_FRONTEND_PORT  Port to bind, default: 7713
+  GOWROX_LAN_HOST       Stable LAN hostname, default: quantumzephyr.local
+  VITE_API_BASE_URL     Optional backend API URL override; default: same-origin /api proxy
+
+Examples:
+  tools/gowrox-frontend-server start
+  tools/gowrox-frontend-server status
+  GOWROX_FRONTEND_PORT=7713 tools/gowrox-frontend-server start
+EOF
+}
+
+read_pid() {
+  if [[ -f "$PID_FILE" ]]; then
+    tr -d '[:space:]' < "$PID_FILE"
+  fi
+}
+
+is_running() {
+  local pid="${1:-}"
+  [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null
+}
+
+show_listener() {
+  lsof -nP -iTCP:"$PORT" -sTCP:LISTEN 2>/dev/null || true
+}
+
+port_is_listening() {
+  [[ -n "$(show_listener)" ]]
+}
+
+start_server() {
+  mkdir -p "$SERVER_DIR"
+
+  local pid
+  pid="$(read_pid)"
+  if is_running "$pid"; then
+    echo "Gowrox frontend already running: pid=$pid url=http://$LAN_HOST:$PORT"
+    return 0
+  fi
+
+  if [[ ! -d "$FRONTEND_DIR/node_modules" ]]; then
+    echo "Missing frontend dependencies: $FRONTEND_DIR/node_modules" >&2
+    echo "Install dependencies with: cd frontend && npm install" >&2
+    return 1
+  fi
+
+  if [[ ! -x "$FRONTEND_DIR/node_modules/.bin/vite" ]]; then
+    echo "Missing Vite executable: $FRONTEND_DIR/node_modules/.bin/vite" >&2
+    echo "Install dependencies with: cd frontend && npm install" >&2
+    return 1
+  fi
+
+  if port_is_listening; then
+    echo "Port $PORT is already in use:" >&2
+    show_listener >&2
+    return 1
+  fi
+
+  local new_pid
+  new_pid="$(
+    python3 - "$FRONTEND_DIR" "$LOG_FILE" "$HOST" "$PORT" <<'PY'
+import os
+import subprocess
+import sys
+
+frontend_dir, log_path, host, port = sys.argv[1:]
+env = os.environ.copy()
+log = open(log_path, "ab", buffering=0)
+process = subprocess.Popen(
+    ["./node_modules/.bin/vite", "--host", host, "--port", port, "--strictPort"],
+    cwd=frontend_dir,
+    env=env,
+    stdin=subprocess.DEVNULL,
+    stdout=log,
+    stderr=subprocess.STDOUT,
+    start_new_session=True,
+    close_fds=True,
+)
+print(process.pid)
+PY
+  )"
+  echo "$new_pid" > "$PID_FILE"
+
+  pid="$(read_pid)"
+  sleep 2
+
+  if ! is_running "$pid"; then
+    echo "Gowrox frontend failed to start. Recent log output:" >&2
+    tail -n 80 "$LOG_FILE" >&2 || true
+    return 1
+  fi
+
+  echo "Started Gowrox frontend: pid=$pid url=http://$LAN_HOST:$PORT"
+  echo "Listener: $HOST:$PORT"
+  echo "Backend API: $API_BASE_URL"
+  echo "Log: $LOG_FILE"
+}
+
+stop_server() {
+  local pid
+  pid="$(read_pid)"
+
+  if ! is_running "$pid"; then
+    rm -f "$PID_FILE"
+    echo "Gowrox frontend is not running."
+    return 0
+  fi
+
+  kill -- "-$pid" 2>/dev/null || kill "$pid"
+  for _ in {1..30}; do
+    if ! is_running "$pid"; then
+      rm -f "$PID_FILE"
+      echo "Stopped Gowrox frontend: pid=$pid"
+      return 0
+    fi
+    sleep 0.2
+  done
+
+  echo "Gowrox frontend did not stop after SIGTERM: pid=$pid" >&2
+  return 1
+}
+
+status_server() {
+  local pid
+  pid="$(read_pid)"
+
+  if is_running "$pid"; then
+    echo "Gowrox frontend running: pid=$pid url=http://$LAN_HOST:$PORT"
+    echo "Listener: $HOST:$PORT"
+    echo "Backend API: $API_BASE_URL"
+    echo "Log: $LOG_FILE"
+    return 0
+  fi
+
+  rm -f "$PID_FILE"
+  echo "Gowrox frontend stopped."
+  if port_is_listening; then
+    echo "Port $PORT is currently used by:"
+    show_listener
+  else
+    echo "Port $PORT is available."
+  fi
+}
+
+show_logs() {
+  if [[ ! -f "$LOG_FILE" ]]; then
+    echo "No log file yet: $LOG_FILE"
+    return 0
+  fi
+  tail -n "${GOWROX_LOG_LINES:-120}" "$LOG_FILE"
+}
+
+command="${1:-}"
+case "$command" in
+  start)
+    start_server
+    ;;
+  stop)
+    stop_server
+    ;;
+  restart)
+    stop_server
+    start_server
+    ;;
+  status)
+    status_server
+    ;;
+  logs)
+    show_logs
+    ;;
+  -h|--help|help|"")
+    usage
+    ;;
+  *)
+    echo "Unknown command: $command" >&2
+    usage >&2
+    exit 2
+    ;;
+esac

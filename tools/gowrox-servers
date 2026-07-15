@@ -1,0 +1,145 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+BACKEND_SCRIPT="$ROOT_DIR/tools/gowrox-backend-server"
+FRONTEND_SCRIPT="$ROOT_DIR/tools/gowrox-frontend-server"
+
+BACKEND_URL="${GOWROX_BACKEND_URL:-http://127.0.0.1:${GOWROX_PORT:-7712}}"
+FRONTEND_URL="${GOWROX_FRONTEND_URL:-http://127.0.0.1:${GOWROX_FRONTEND_PORT:-7713}}"
+LAN_FRONTEND_URL="http://${GOWROX_LAN_HOST:-quantumzephyr.local}:${GOWROX_FRONTEND_PORT:-7713}"
+
+usage() {
+  cat <<EOF
+Usage: tools/gowrox-servers <start|stop|restart|status|logs|check>
+
+Controls both local Gowrox servers:
+  backend   ${BACKEND_URL}
+  frontend  ${LAN_FRONTEND_URL}
+
+Environment:
+  GOWROX_HOST           Backend host, default from backend helper: 127.0.0.1
+  GOWROX_PORT           Backend port, default: 7712
+  GOWROX_FRONTEND_HOST  Frontend host, default from frontend helper: 0.0.0.0
+  GOWROX_FRONTEND_PORT  Frontend port, default: 7713
+  GOWROX_LAN_HOST       Stable LAN hostname, default: quantumzephyr.local
+  VITE_API_BASE_URL     Frontend API URL, default: same-origin /api proxy
+
+Examples:
+  tools/gowrox-servers start
+  tools/gowrox-servers status
+  tools/gowrox-servers restart
+  tools/gowrox-servers check
+EOF
+}
+
+require_helpers() {
+  local missing=0
+  for helper in "$BACKEND_SCRIPT" "$FRONTEND_SCRIPT"; do
+    if [[ ! -x "$helper" ]]; then
+      echo "Missing executable helper: $helper" >&2
+      missing=1
+    fi
+  done
+  return "$missing"
+}
+
+print_section() {
+  local label="$1"
+  local file="$2"
+  echo "== $label =="
+  if [[ -s "$file" ]]; then
+    sed 's/^/  /' "$file"
+  else
+    echo "  (no output)"
+  fi
+}
+
+run_parallel() {
+  local action="$1"
+  local tmp_dir
+  tmp_dir="$(mktemp -d)"
+  trap 'rm -rf "$tmp_dir"' RETURN
+
+  local backend_out="$tmp_dir/backend.out"
+  local frontend_out="$tmp_dir/frontend.out"
+  local backend_status=0
+  local frontend_status=0
+
+  "$BACKEND_SCRIPT" "$action" > "$backend_out" 2>&1 &
+  local backend_pid=$!
+  "$FRONTEND_SCRIPT" "$action" > "$frontend_out" 2>&1 &
+  local frontend_pid=$!
+
+  set +e
+  wait "$backend_pid"
+  backend_status=$?
+  wait "$frontend_pid"
+  frontend_status=$?
+  set -e
+
+  print_section "backend" "$backend_out"
+  print_section "frontend" "$frontend_out"
+
+  if [[ "$backend_status" -ne 0 || "$frontend_status" -ne 0 ]]; then
+    echo "Combined $action failed: backend=$backend_status frontend=$frontend_status" >&2
+    return 1
+  fi
+}
+
+show_logs() {
+  echo "== backend logs =="
+  "$BACKEND_SCRIPT" logs | sed 's/^/  /'
+  echo "== frontend logs =="
+  "$FRONTEND_SCRIPT" logs | sed 's/^/  /'
+}
+
+check_servers() {
+  local backend_status=0
+  local frontend_status=0
+
+  echo "== backend health =="
+  set +e
+  curl -fsS "$BACKEND_URL/api/health" | python3 -m json.tool
+  backend_status=${PIPESTATUS[0]}
+  set -e
+  if [[ "$backend_status" -ne 0 ]]; then
+    echo "Backend health check failed: $BACKEND_URL/api/health" >&2
+  fi
+
+  echo "== frontend =="
+  set +e
+  curl -fsS -I "$FRONTEND_URL/" | sed -n '1,12p'
+  frontend_status=${PIPESTATUS[0]}
+  set -e
+  if [[ "$frontend_status" -ne 0 ]]; then
+    echo "Frontend check failed: $FRONTEND_URL/" >&2
+  fi
+
+  if [[ "$backend_status" -ne 0 || "$frontend_status" -ne 0 ]]; then
+    return 1
+  fi
+}
+
+command="${1:-}"
+case "$command" in
+  start|stop|restart|status)
+    require_helpers
+    run_parallel "$command"
+    ;;
+  logs)
+    require_helpers
+    show_logs
+    ;;
+  check)
+    check_servers
+    ;;
+  -h|--help|help|"")
+    usage
+    ;;
+  *)
+    echo "Unknown command: $command" >&2
+    usage >&2
+    exit 2
+    ;;
+esac

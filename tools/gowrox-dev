@@ -1,0 +1,74 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+BACKEND_DIR="$ROOT_DIR/backend"
+FRONTEND_DIR="$ROOT_DIR/frontend"
+BACKEND_PYTHON="$BACKEND_DIR/.venv/bin/python"
+
+BACKEND_HOST="${GOWROX_HOST:-127.0.0.1}"
+BACKEND_PORT="${GOWROX_PORT:-7712}"
+FRONTEND_HOST="${GOWROX_FRONTEND_HOST:-0.0.0.0}"
+FRONTEND_PORT="${GOWROX_FRONTEND_PORT:-7713}"
+LAN_HOST="${GOWROX_LAN_HOST:-quantumzephyr.local}"
+API_BASE_URL="${VITE_API_BASE_URL:-same-origin /api proxy}"
+API_PROXY_TARGET="${VITE_API_PROXY_TARGET:-http://$BACKEND_HOST:$BACKEND_PORT}"
+
+backend_pid=""
+frontend_pid=""
+
+cleanup() {
+  trap - EXIT INT TERM
+  [[ -n "$frontend_pid" ]] && kill "$frontend_pid" 2>/dev/null || true
+  [[ -n "$backend_pid" ]] && kill "$backend_pid" 2>/dev/null || true
+}
+
+fail_if_missing() {
+  if [[ ! -x "$BACKEND_PYTHON" ]]; then
+    echo "Missing backend virtualenv Python: $BACKEND_PYTHON" >&2
+    echo "Install with: cd backend && python -m venv .venv && .venv/bin/python -m pip install -r requirements.txt" >&2
+    exit 1
+  fi
+
+  if [[ ! -x "$FRONTEND_DIR/node_modules/.bin/vite" ]]; then
+    echo "Missing frontend dependencies: $FRONTEND_DIR/node_modules" >&2
+    echo "Install with: cd frontend && npm install" >&2
+    exit 1
+  fi
+}
+
+fail_if_missing
+trap cleanup EXIT INT TERM
+
+echo "Gowrox development stack"
+echo "  Backend:  http://$BACKEND_HOST:$BACKEND_PORT"
+echo "  Frontend: http://$LAN_HOST:$FRONTEND_PORT"
+echo "  Listener: $FRONTEND_HOST:$FRONTEND_PORT"
+echo "  API URL:  $API_BASE_URL"
+echo "Press Ctrl-C to stop both servers."
+echo
+
+(cd "$BACKEND_DIR" && exec "$BACKEND_PYTHON" -m uvicorn main:app \
+  --host "$BACKEND_HOST" --port "$BACKEND_PORT" --reload \
+  ) > >(sed -u 's/^/[backend]  /') 2>&1 &
+backend_pid=$!
+
+(
+  cd "$FRONTEND_DIR"
+  VITE_API_PROXY_TARGET="$API_PROXY_TARGET" exec "$FRONTEND_DIR/node_modules/.bin/vite" \
+  --host "$FRONTEND_HOST" --port "$FRONTEND_PORT" --strictPort \
+) > >(sed -u 's/^/[frontend] /') 2>&1 &
+frontend_pid=$!
+
+while kill -0 "$backend_pid" 2>/dev/null && kill -0 "$frontend_pid" 2>/dev/null; do
+  sleep 1
+done
+
+status=0
+kill -0 "$backend_pid" 2>/dev/null || status=1
+kill -0 "$frontend_pid" 2>/dev/null || status=1
+wait "$backend_pid" 2>/dev/null || true
+wait "$frontend_pid" 2>/dev/null || true
+
+echo "A server exited (status $status); stopping the other server."
+exit "$status"

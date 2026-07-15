@@ -1,0 +1,185 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+BACKEND_DIR="$ROOT_DIR/backend"
+VENV_PYTHON="$BACKEND_DIR/.venv/bin/python"
+SERVER_DIR="$BACKEND_DIR/.server"
+PID_FILE="$SERVER_DIR/gowrox-backend.pid"
+LOG_FILE="$SERVER_DIR/gowrox-backend.log"
+
+HOST="${GOWROX_HOST:-127.0.0.1}"
+PORT="${GOWROX_PORT:-7712}"
+APP_MODULE="${GOWROX_APP_MODULE:-main:app}"
+
+usage() {
+  cat <<EOF
+Usage: tools/gowrox-backend-server <start|stop|restart|status|logs>
+
+Environment:
+  GOWROX_HOST        Host to bind, default: 127.0.0.1
+  GOWROX_PORT        Port to bind, default: 7712
+  GOWROX_APP_MODULE  Uvicorn app module, default: main:app
+
+Examples:
+  tools/gowrox-backend-server start
+  tools/gowrox-backend-server status
+  GOWROX_PORT=7712 tools/gowrox-backend-server start
+EOF
+}
+
+read_pid() {
+  if [[ -f "$PID_FILE" ]]; then
+    tr -d '[:space:]' < "$PID_FILE"
+  fi
+}
+
+is_running() {
+  local pid="${1:-}"
+  [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null
+}
+
+show_listener() {
+  lsof -nP -iTCP:"$PORT" -sTCP:LISTEN 2>/dev/null || true
+}
+
+port_is_listening() {
+  [[ -n "$(show_listener)" ]]
+}
+
+start_server() {
+  mkdir -p "$SERVER_DIR"
+
+  local pid
+  pid="$(read_pid)"
+  if is_running "$pid"; then
+    echo "Gowrox backend already running: pid=$pid url=http://$HOST:$PORT"
+    return 0
+  fi
+
+  if [[ ! -x "$VENV_PYTHON" ]]; then
+    echo "Missing backend virtualenv Python: $VENV_PYTHON" >&2
+    echo "Install dependencies with: cd backend && python -m venv .venv && .venv/bin/python -m pip install -r requirements.txt" >&2
+    return 1
+  fi
+
+  if port_is_listening; then
+    echo "Port $PORT is already in use:" >&2
+    show_listener >&2
+    return 1
+  fi
+
+  local new_pid
+  new_pid="$(
+    "$VENV_PYTHON" - "$BACKEND_DIR" "$LOG_FILE" "$VENV_PYTHON" "$APP_MODULE" "$HOST" "$PORT" <<'PY'
+import subprocess
+import sys
+
+backend_dir, log_path, python_bin, app_module, host, port = sys.argv[1:]
+log = open(log_path, "ab", buffering=0)
+process = subprocess.Popen(
+    [python_bin, "-m", "uvicorn", app_module, "--host", host, "--port", port],
+    cwd=backend_dir,
+    stdin=subprocess.DEVNULL,
+    stdout=log,
+    stderr=subprocess.STDOUT,
+    start_new_session=True,
+    close_fds=True,
+)
+print(process.pid)
+PY
+  )"
+  echo "$new_pid" > "$PID_FILE"
+
+  pid="$(read_pid)"
+  sleep 1
+
+  if ! is_running "$pid"; then
+    echo "Gowrox backend failed to start. Recent log output:" >&2
+    tail -n 80 "$LOG_FILE" >&2 || true
+    return 1
+  fi
+
+  echo "Started Gowrox backend: pid=$pid url=http://$HOST:$PORT"
+  echo "Log: $LOG_FILE"
+}
+
+stop_server() {
+  local pid
+  pid="$(read_pid)"
+
+  if ! is_running "$pid"; then
+    rm -f "$PID_FILE"
+    echo "Gowrox backend is not running."
+    return 0
+  fi
+
+  kill "$pid"
+  for _ in {1..30}; do
+    if ! is_running "$pid"; then
+      rm -f "$PID_FILE"
+      echo "Stopped Gowrox backend: pid=$pid"
+      return 0
+    fi
+    sleep 0.2
+  done
+
+  echo "Gowrox backend did not stop after SIGTERM: pid=$pid" >&2
+  return 1
+}
+
+status_server() {
+  local pid
+  pid="$(read_pid)"
+
+  if is_running "$pid"; then
+    echo "Gowrox backend running: pid=$pid url=http://$HOST:$PORT"
+    echo "Log: $LOG_FILE"
+    return 0
+  fi
+
+  rm -f "$PID_FILE"
+  echo "Gowrox backend stopped."
+  if port_is_listening; then
+    echo "Port $PORT is currently used by:"
+    show_listener
+  else
+    echo "Port $PORT is available."
+  fi
+}
+
+show_logs() {
+  if [[ ! -f "$LOG_FILE" ]]; then
+    echo "No log file yet: $LOG_FILE"
+    return 0
+  fi
+  tail -n "${GOWROX_LOG_LINES:-120}" "$LOG_FILE"
+}
+
+command="${1:-}"
+case "$command" in
+  start)
+    start_server
+    ;;
+  stop)
+    stop_server
+    ;;
+  restart)
+    stop_server
+    start_server
+    ;;
+  status)
+    status_server
+    ;;
+  logs)
+    show_logs
+    ;;
+  -h|--help|help|"")
+    usage
+    ;;
+  *)
+    echo "Unknown command: $command" >&2
+    usage >&2
+    exit 2
+    ;;
+esac

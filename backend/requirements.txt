@@ -1,0 +1,14 @@
+fastapi>=0.110
+uvicorn[standard]>=0.27
+greenlet>=3.0
+
+
+sqlalchemy>=2.0
+aiosqlite>=0.19
+
+pandas>=2.0
+matplotlib>=3.10
+Babel>=2.18
+python-dateutil>=2.9
+reportlab>=4.4
+pydantic-settings>=2.0
